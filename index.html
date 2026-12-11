@@ -315,6 +315,7 @@
           </main>
 
           <div id="entryControls" class="entry-controls">
+            <div id="inviteNotice" class="invite-notice" hidden></div>
             <button class="glass" id="joinBtn">
               <div class="bars" id="bars"></div>
               <div class="glow"></div>
@@ -388,8 +389,8 @@
                       type="text"
                       id="joinRoomInput"
                       aria-label="Enter room code"
-                      placeholder="# Code"
-                      maxlength="6"
+                      placeholder="# Code or link"
+                      maxlength="120"
                       class="room-input"
                     />
                     <button
@@ -413,7 +414,25 @@
                     >MAIN</span
                   >
                 </div>
+                <div class="room-invite-link-box" id="roomInviteLinkBox" title="Click to copy invite link">
+                  <span class="room-invite-link-label">INVITE LINK</span>
+                  <span id="roomInviteLinkText" class="room-invite-link-text"></span>
+                </div>
                 <div class="room-joined-actions">
+                  <button
+                    id="shareRoomBtn"
+                    aria-label="Share Room Invite Link"
+                    class="room-btn share-btn"
+                  >
+                    📤 Share Invite
+                  </button>
+                  <button
+                    id="copyLinkBtn"
+                    aria-label="Copy Room Invite Link"
+                    class="room-btn copy-link-btn"
+                  >
+                    🔗 Copy Link
+                  </button>
                   <button
                     id="copyRoomBtn"
                     aria-label="Copy Room Code"

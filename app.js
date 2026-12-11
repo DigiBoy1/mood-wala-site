@@ -55,6 +55,9 @@ socket.on("pongTime", function (data) {
 // Start measuring on connect
 socket.on("connect", function () {
   measureLatency();
+  if (pendingInviteRoomCode) {
+    socket.emit("joinRoom", pendingInviteRoomCode);
+  }
 });
 
 // --- Clock + date ---
@@ -84,36 +87,209 @@ socket.on("adminStatus", function (data) {
   document.getElementById("requestBox").hidden = !data.online;
 });
 
-// --- Room Logic ---
+// --- Room Logic & Invite Link Handling ---
 var currentRoomCode = "main";
+var hasEnteredRadio = false;
+var pendingInviteRoomCode = extractRoomCodeFromUrl();
+
+function extractRoomCodeFromUrl() {
+  try {
+    var params = new URLSearchParams(window.location.search);
+    var raw = params.get("room");
+    return normalizeRoomCode(raw);
+  } catch (e) {
+    return null;
+  }
+}
+
+function normalizeRoomCode(raw) {
+  if (!raw) return null;
+  var text = String(raw).trim();
+  if (!text) return null;
+  // Support pasting a full invite URL into the manual join input
+  if (text.indexOf("room=") !== -1) {
+    try {
+      var parsed = new URL(text, window.location.origin);
+      var fromUrl = parsed.searchParams.get("room");
+      if (fromUrl) text = fromUrl.trim();
+    } catch (e) {}
+  }
+  text = text.replace(/^#/, "").trim();
+  return text || null;
+}
+
+function clearInviteQueryParam() {
+  pendingInviteRoomCode = null;
+  try {
+    if (window.location.search && window.history && window.history.replaceState) {
+      var url = new URL(window.location.href);
+      if (url.searchParams.has("room")) {
+        url.searchParams.delete("room");
+        var cleanUrl = url.pathname + (url.search ? url.search : "") + (url.hash ? url.hash : "");
+        window.history.replaceState({}, "", cleanUrl);
+      }
+    }
+  } catch (e) {}
+}
+
+function updateInviteEntryUI(message, isError) {
+  var noticeEl = document.getElementById("inviteNotice");
+  var labelEl = document.querySelector("#joinBtn .label");
+  if (pendingInviteRoomCode && !hasEnteredRadio) {
+    if (noticeEl) {
+      noticeEl.textContent = message || "🎧 Room #" + pendingInviteRoomCode + " Invite • Tap glass to join";
+      noticeEl.classList.toggle("is-error", !!isError);
+      noticeEl.hidden = false;
+    }
+    if (labelEl) {
+      labelEl.textContent = "Join Room #" + pendingInviteRoomCode;
+    }
+  } else {
+    if (noticeEl) {
+      if (isError && message && !hasEnteredRadio) {
+        noticeEl.textContent = message;
+        noticeEl.classList.add("is-error");
+        noticeEl.hidden = false;
+      } else {
+        noticeEl.hidden = true;
+        noticeEl.classList.remove("is-error");
+      }
+    }
+    if (labelEl) {
+      labelEl.textContent = "Tap to join us";
+    }
+  }
+}
+
+// Initialize invite state immediately if opened via ?room=XXXX
+if (pendingInviteRoomCode) {
+  updateInviteEntryUI("🎧 Room #" + pendingInviteRoomCode + " Invite • Connecting...", false);
+  if (socket.connected) {
+    socket.emit("joinRoom", pendingInviteRoomCode);
+  }
+}
+
+function getRoomInviteUrl(code) {
+  return window.location.origin + window.location.pathname + "?room=" + encodeURIComponent(code);
+}
+
+function copyTextToClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text);
+  }
+  return new Promise(function (resolve, reject) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      if (ok) resolve();
+      else reject(new Error("Copy failed"));
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function flashButtonText(btn, tempText) {
+  if (!btn) return;
+  if (!btn.dataset.origText) {
+    btn.dataset.origText = btn.textContent;
+  }
+  btn.textContent = tempText;
+  clearTimeout(btn._flashTimer);
+  btn._flashTimer = setTimeout(function () {
+    btn.textContent = btn.dataset.origText;
+  }, 2000);
+}
 
 document.getElementById("createRoomBtn").addEventListener("click", function () {
   socket.emit("createRoom");
 });
-document.getElementById("joinRoomBtn").addEventListener("click", function () {
-  var code = document.getElementById("joinRoomInput").value.trim();
+
+function submitManualJoin() {
+  var input = document.getElementById("joinRoomInput");
+  var code = normalizeRoomCode(input ? input.value : "");
   if (code) {
     socket.emit("joinRoom", code);
   }
+}
+
+document.getElementById("joinRoomBtn").addEventListener("click", submitManualJoin);
+document.getElementById("joinRoomInput").addEventListener("keydown", function (e) {
+  if (e.key === "Enter") submitManualJoin();
 });
+
 document.getElementById("leaveRoomBtn").addEventListener("click", function () {
+  clearInviteQueryParam();
+  updateInviteEntryUI("", false);
   socket.emit("leaveRoom");
 });
 
 document.getElementById("copyRoomBtn").addEventListener("click", function () {
   var btn = this;
-  if (navigator.clipboard && currentRoomCode && currentRoomCode !== "main") {
-    navigator.clipboard.writeText(currentRoomCode).then(function () {
-      var originalText = btn.textContent;
-      btn.textContent = "Copied!";
-      setTimeout(function () {
-        btn.textContent = originalText;
-      }, 2000);
+  if (currentRoomCode && currentRoomCode !== "main") {
+    copyTextToClipboard(currentRoomCode).then(function () {
+      flashButtonText(btn, "Code Copied!");
+    });
+  }
+});
+
+document.getElementById("copyLinkBtn").addEventListener("click", function () {
+  var btn = this;
+  if (currentRoomCode && currentRoomCode !== "main") {
+    copyTextToClipboard(getRoomInviteUrl(currentRoomCode)).then(function () {
+      flashButtonText(btn, "Link Copied!");
+    });
+  }
+});
+
+document.getElementById("roomInviteLinkBox").addEventListener("click", function () {
+  if (currentRoomCode && currentRoomCode !== "main") {
+    var linkBtn = document.getElementById("copyLinkBtn");
+    copyTextToClipboard(getRoomInviteUrl(currentRoomCode)).then(function () {
+      flashButtonText(linkBtn, "Link Copied!");
+    });
+  }
+});
+
+document.getElementById("shareRoomBtn").addEventListener("click", function () {
+  var btn = this;
+  if (!currentRoomCode || currentRoomCode === "main") return;
+  var inviteUrl = getRoomInviteUrl(currentRoomCode);
+  var shareMessage = "Listen together with me on Mood Wala! Tap to join Room #" + currentRoomCode + ":";
+
+  if (navigator.share) {
+    navigator
+      .share({
+        title: "Join my Mood Wala Room 🎧",
+        text: shareMessage,
+        url: inviteUrl,
+      })
+      .then(function () {
+        flashButtonText(btn, "Shared!");
+      })
+      .catch(function (err) {
+        if (err && err.name === "AbortError") return;
+        copyTextToClipboard(inviteUrl).then(function () {
+          flashButtonText(btn, "Link Copied!");
+        });
+      });
+  } else {
+    copyTextToClipboard(inviteUrl).then(function () {
+      flashButtonText(btn, "Link Copied!");
     });
   }
 });
 
 socket.on("roomCreated", function (code) {
+  clearInviteQueryParam();
+  updateInviteEntryUI("", false);
   currentRoomCode = code;
   showRoomJoinedUI(code);
 });
@@ -122,8 +298,18 @@ socket.on("roomJoined", function (code) {
   currentRoomCode = code;
   if (code === "main") {
     showRoomNotJoinedUI();
+    if (!pendingInviteRoomCode) {
+      updateInviteEntryUI("", false);
+    }
   } else {
+    if (pendingInviteRoomCode && code !== pendingInviteRoomCode) {
+      clearInviteQueryParam();
+      updateInviteEntryUI("", false);
+    }
     showRoomJoinedUI(code);
+    if (pendingInviteRoomCode && code === pendingInviteRoomCode && !hasEnteredRadio) {
+      updateInviteEntryUI("🎧 Room #" + code + " Ready • Tap glass to enter & listen", false);
+    }
   }
   document.getElementById("roomErrorMsg").hidden = true;
 });
@@ -132,9 +318,16 @@ socket.on("roomError", function (msg) {
   var err = document.getElementById("roomErrorMsg");
   err.textContent = msg;
   err.hidden = false;
+  if (pendingInviteRoomCode) {
+    var failedCode = pendingInviteRoomCode;
+    clearInviteQueryParam();
+    updateInviteEntryUI("⚠️ Room #" + failedCode + " not found or ended — tap to join Main Radio", true);
+  }
 });
 
 socket.on("roomDestroyed", function (msg) {
+  clearInviteQueryParam();
+  updateInviteEntryUI("", false);
   alert(msg);
   socket.emit("leaveRoom");
 });
@@ -143,6 +336,10 @@ function showRoomJoinedUI(code) {
   document.getElementById("roomNotJoined").hidden = true;
   document.getElementById("roomJoined").hidden = false;
   document.getElementById("currentRoomCodeLabel").textContent = code;
+  var linkTextEl = document.getElementById("roomInviteLinkText");
+  if (linkTextEl) {
+    linkTextEl.textContent = getRoomInviteUrl(code);
+  }
 }
 
 function showRoomNotJoinedUI() {
@@ -168,7 +365,7 @@ socket.on("sync", function (data) {
   data.elapsed += networkLatency / 1000;
 
   updateNowPlaying(data);
-  if (!player || typeof player.loadVideoById !== "function") {
+  if (!hasEnteredRadio || !player || typeof player.loadVideoById !== "function") {
     pendingSync = data;
     return;
   }
@@ -300,8 +497,13 @@ window.onYouTubeIframeAPIReady = function () {
     playerVars: { autoplay: 0, controls: 0 },
     events: {
       onReady: function () {
-        if (pendingSync) {
-          applySync(pendingSync);
+        if (hasEnteredRadio && pendingSync) {
+          var synced = Object.assign({}, pendingSync, {
+            elapsed: getEstimatedElapsed(),
+          });
+          applySync(synced);
+          if (typeof player.unMute === "function") player.unMute();
+          if (typeof player.playVideo === "function") player.playVideo();
           pendingSync = null;
         }
         var slider = document.getElementById("volumeSlider");
@@ -329,9 +531,23 @@ document.getElementById("volumeSlider").addEventListener("input", function (e) {
 });
 
 document.getElementById("joinBtn").addEventListener("click", function () {
-  if (player && typeof player.playVideo === "function") {
+  hasEnteredRadio = true;
+  var noticeEl = document.getElementById("inviteNotice");
+  if (noticeEl) noticeEl.hidden = true;
+
+  if (player && typeof player.loadVideoById === "function" && pendingSync) {
+    var synced = Object.assign({}, pendingSync, {
+      elapsed: getEstimatedElapsed(),
+    });
+    applySync(synced);
+    if (typeof player.unMute === "function") player.unMute();
+    if (typeof player.playVideo === "function") player.playVideo();
+    pendingSync = null;
+  } else if (player && typeof player.playVideo === "function") {
+    if (typeof player.unMute === "function") player.unMute();
     player.playVideo();
   }
+
   setTimeout(function () {
     document.getElementById("entryControls").classList.add("hidden");
     document.getElementById("entryCenterStack").classList.add("radio-active");
